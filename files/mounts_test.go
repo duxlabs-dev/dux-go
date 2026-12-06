@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"testing"
 
+	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -52,13 +53,66 @@ func TestListMountsFrom_FiltersSystemAndListsRemovableNetworkAndGVfs(t *testing.
 		}, nil
 	}
 
-	mounts := listMountsFrom(mountinfo, readDir, "/home/alice", "alice")
+	udisks := []Mount{
+		{ID: "/org/freedesktop/UDisks2/block_devices/sda3", Name: "writable", Path: "", Kind: "device", IconName: "drive-removable-media", Mounted: false},
+		{ID: "/org/freedesktop/UDisks2/block_devices/sdb1", Name: "Backup Drive", Path: "/run/media/alice/Backup Drive", Kind: "device", IconName: "drive-removable-media", Mounted: true},
+	}
+
+	mounts := listMountsFrom(mountinfo, readDir, udisks, "/home/alice", "alice")
 	assert.Equal(t, []Mount{
-		{Name: "Backup Drive", Path: "/run/media/alice/Backup Drive", Kind: "device", IconName: "drive-removable-media"},
-		{Name: "Pixel_8", Path: "/run/user/1000/gvfs/mtp:host=Pixel_8", Kind: "device", IconName: "drive-removable-media"},
-		{Name: "games", Path: "/mnt/games", Kind: "device", IconName: "drive-removable-media"},
-		{Name: "devbox", Path: "/run/user/1000/gvfs/sftp:host=devbox", Kind: "network", IconName: "folder-remote"},
-		{Name: "nas", Path: "/mnt/nas", Kind: "network", IconName: "folder-remote"},
-		{Name: "photos (nas.local)", Path: "/run/user/1000/gvfs/smb-share:server=nas.local,share=photos", Kind: "network", IconName: "folder-remote"},
+		{ID: "/org/freedesktop/UDisks2/block_devices/sdb1", Name: "Backup Drive", Path: "/run/media/alice/Backup Drive", Kind: "device", IconName: "drive-removable-media", Mounted: true},
+		{Name: "Pixel_8", Path: "/run/user/1000/gvfs/mtp:host=Pixel_8", Kind: "device", IconName: "drive-removable-media", Mounted: true},
+		{Name: "games", Path: "/mnt/games", Kind: "device", IconName: "drive-removable-media", Mounted: true},
+		{ID: "/org/freedesktop/UDisks2/block_devices/sda3", Name: "writable", Path: "", Kind: "device", IconName: "drive-removable-media", Mounted: false},
+		{Name: "devbox", Path: "/run/user/1000/gvfs/sftp:host=devbox", Kind: "network", IconName: "folder-remote", Mounted: true},
+		{Name: "nas", Path: "/mnt/nas", Kind: "network", IconName: "folder-remote", Mounted: true},
+		{Name: "photos (nas.local)", Path: "/run/user/1000/gvfs/smb-share:server=nas.local,share=photos", Kind: "network", IconName: "folder-remote", Mounted: true},
+	}, mounts)
+}
+
+func TestUdisksRemovableMounts(t *testing.T) {
+	objects := udisksObjects{
+		"/org/freedesktop/UDisks2/drives/usb0": {
+			udisksDriveIface: {
+				"Removable": dbus.MakeVariant(true),
+				"Model":     dbus.MakeVariant("SanDisk USB"),
+			},
+		},
+		"/org/freedesktop/UDisks2/drives/nvme0": {
+			udisksDriveIface: {
+				"Removable": dbus.MakeVariant(false),
+			},
+		},
+		"/org/freedesktop/UDisks2/block_devices/sda1": {
+			udisksBlockIface: {
+				"Drive":   dbus.MakeVariant(dbus.ObjectPath("/org/freedesktop/UDisks2/drives/usb0")),
+				"Device":  dbus.MakeVariant([]byte("/dev/sda1\x00")),
+				"IdLabel": dbus.MakeVariant("writable"),
+			},
+			udisksFsIface: {
+				"MountPoints": dbus.MakeVariant([][]byte{}),
+			},
+		},
+		"/org/freedesktop/UDisks2/block_devices/nvme0n1p3": {
+			udisksBlockIface: {
+				"Drive":      dbus.MakeVariant(dbus.ObjectPath("/org/freedesktop/UDisks2/drives/nvme0")),
+				"HintSystem": dbus.MakeVariant(true),
+			},
+			udisksFsIface: {
+				"MountPoints": dbus.MakeVariant([][]byte{[]byte("/\x00")}),
+			},
+		},
+	}
+
+	mounts := udisksRemovableMounts(objects)
+	assert.Equal(t, []Mount{
+		{
+			ID:       "/org/freedesktop/UDisks2/block_devices/sda1",
+			Name:     "writable",
+			Path:     "",
+			Kind:     "device",
+			IconName: "drive-removable-media",
+			Mounted:  false,
+		},
 	}, mounts)
 }

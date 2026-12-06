@@ -47,10 +47,12 @@ type MountEntry struct {
 
 // Mount describes a user-facing removable or network mount for file browser sidebars.
 type Mount struct {
+	ID       string `json:"id,omitempty"`
 	Name     string `json:"name"`
 	Path     string `json:"path"`
 	Kind     string `json:"kind"`
 	IconName string `json:"iconName"`
+	Mounted  bool   `json:"mounted"`
 }
 
 // ParseMountinfo parses Linux /proc/self/mountinfo content into MountEntry records.
@@ -99,24 +101,32 @@ func parseOctalEscape(text string) (byte, bool) {
 	return byte(v), err == nil
 }
 
-// ListMounts returns currently mounted removable/external and network volumes.
+// ListMounts returns removable devices (via UDisks2, including unmounted) and
+// currently mounted external/network volumes from /proc/self/mountinfo and GVfs.
 func ListMounts() []Mount {
-	data, err := os.ReadFile(mountinfoPath)
-	if err != nil {
-		return []Mount{}
-	}
+	data, _ := os.ReadFile(mountinfoPath)
 	home, _ := os.UserHomeDir()
 	username := ""
 	if acc, err := user.Current(); err == nil {
 		username = acc.Username
 	}
-	return listMountsFrom(string(data), os.ReadDir, home, username)
+	return listMountsFrom(string(data), os.ReadDir, listUDisksRemovableMounts(), home, username)
 }
 
-func listMountsFrom(mountinfo string, readDir func(string) ([]os.DirEntry, error), home, username string) []Mount {
+func listMountsFrom(mountinfo string, readDir func(string) ([]os.DirEntry, error), udisks []Mount, home, username string) []Mount {
 	entries := ParseMountinfo(mountinfo)
 	seen := map[string]bool{}
 	var out []Mount
+
+	for _, m := range udisks {
+		if m.Path != "" {
+			if seen[m.Path] {
+				continue
+			}
+			seen[m.Path] = true
+		}
+		out = append(out, m)
+	}
 
 	for _, entry := range entries {
 		if entry.Fstype == gvfsFuseFstype {
@@ -145,6 +155,7 @@ func listMountsFrom(mountinfo string, readDir func(string) ([]os.DirEntry, error
 					Path:     full,
 					Kind:     kind,
 					IconName: icon,
+					Mounted:  true,
 				})
 			}
 			continue
@@ -160,6 +171,7 @@ func listMountsFrom(mountinfo string, readDir func(string) ([]os.DirEntry, error
 			Path:     entry.Path,
 			Kind:     "device",
 			IconName: "drive-removable-media",
+			Mounted:  true,
 		}
 		if isNetworkMount(entry) {
 			m.Kind = "network"
