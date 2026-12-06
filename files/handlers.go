@@ -57,6 +57,8 @@ func (s *Service) Handle(ctx context.Context, w *ipc.ConnWriter, req ipc.Request
 		s.handleSizeCancel(w, req)
 	case "files.userDirs":
 		w.Respond(req.ID, map[string]any{"dirs": listUserDirs()})
+	case "files.mounts":
+		w.Respond(req.ID, map[string]any{"mounts": ListMounts()})
 	case "files.mkdir":
 		s.handleMkdir(w, req)
 	case "files.rename":
