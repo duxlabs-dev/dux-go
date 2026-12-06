@@ -120,7 +120,7 @@ func listMountsFrom(mountinfo string, readDir func(string) ([]os.DirEntry, error
 
 	for _, m := range udisks {
 		if m.Path != "" {
-			if seen[m.Path] {
+			if isHiddenUserPath(m.Path, home) || seen[m.Path] {
 				continue
 			}
 			seen[m.Path] = true
@@ -187,7 +187,10 @@ func listMountsFrom(mountinfo string, readDir func(string) ([]os.DirEntry, error
 		if out[i].Name != out[j].Name {
 			return out[i].Name < out[j].Name
 		}
-		return out[i].Path < out[j].Path
+		if out[i].Path != out[j].Path {
+			return out[i].Path < out[j].Path
+		}
+		return out[i].ID < out[j].ID
 	})
 	if out == nil {
 		return []Mount{}
@@ -195,14 +198,15 @@ func listMountsFrom(mountinfo string, readDir func(string) ([]os.DirEntry, error
 	return out
 }
 
+func isHiddenUserPath(path, home string) bool {
+	if !filepath.IsAbs(path) || isSystemMountPath(path) || strings.Contains(path, "/.") {
+		return true
+	}
+	return home != "" && (path == home || strings.HasPrefix(home, path+"/"))
+}
+
 func isUserMount(entry MountEntry, home, username string) bool {
-	if !filepath.IsAbs(entry.Path) || slices.Contains(systemFstypes, entry.Fstype) {
-		return false
-	}
-	if isSystemMountPath(entry.Path) || strings.Contains(entry.Path, "/.") {
-		return false
-	}
-	if home != "" && (entry.Path == home || strings.HasPrefix(home, entry.Path+"/")) {
+	if slices.Contains(systemFstypes, entry.Fstype) || isHiddenUserPath(entry.Path, home) {
 		return false
 	}
 	if isNetworkMount(entry) {

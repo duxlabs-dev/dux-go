@@ -87,8 +87,7 @@ func udisksRemovableMounts(objects udisksObjects) []Mount {
 	return out
 }
 
-// MountDevice mounts a UDisks2 filesystem object and returns its mount point.
-func MountDevice(id string) (string, error) {
+func mountDevice(id string) (string, error) {
 	if !strings.HasPrefix(id, udisksBlockPrefix) {
 		return "", fmt.Errorf("invalid device id: %s", id)
 	}

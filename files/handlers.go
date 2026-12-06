@@ -65,7 +65,7 @@ func (s *Service) Handle(ctx context.Context, w *ipc.ConnWriter, req ipc.Request
 			respondCode(w, req.ID, CodeInvalid, err.Error())
 			return
 		}
-		mountPoint, err := MountDevice(id)
+		mountPoint, err := mountDevice(id)
 		if err != nil {
 			respondCode(w, req.ID, CodeIO, err.Error())
 			return

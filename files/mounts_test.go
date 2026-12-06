@@ -55,6 +55,7 @@ func TestListMountsFrom_FiltersSystemAndListsRemovableNetworkAndGVfs(t *testing.
 
 	udisks := []Mount{
 		{ID: "/org/freedesktop/UDisks2/block_devices/sda3", Name: "writable", Path: "", Kind: "device", IconName: "drive-removable-media", Mounted: false},
+		{ID: "/org/freedesktop/UDisks2/block_devices/sda1", Name: "USB", Path: "/", Kind: "device", IconName: "drive-removable-media", Mounted: true},
 		{ID: "/org/freedesktop/UDisks2/block_devices/sdb1", Name: "Backup Drive", Path: "/run/media/alice/Backup Drive", Kind: "device", IconName: "drive-removable-media", Mounted: true},
 	}
 
@@ -68,6 +69,11 @@ func TestListMountsFrom_FiltersSystemAndListsRemovableNetworkAndGVfs(t *testing.
 		{Name: "nas", Path: "/mnt/nas", Kind: "network", IconName: "folder-remote", Mounted: true},
 		{Name: "photos (nas.local)", Path: "/run/user/1000/gvfs/smb-share:server=nas.local,share=photos", Kind: "network", IconName: "folder-remote", Mounted: true},
 	}, mounts)
+}
+
+func TestMountDevice_RejectsInvalidID(t *testing.T) {
+	_, err := mountDevice("/etc/passwd")
+	require.Error(t, err)
 }
 
 func TestUdisksRemovableMounts(t *testing.T) {
