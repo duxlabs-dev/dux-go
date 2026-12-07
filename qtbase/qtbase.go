@@ -20,9 +20,8 @@ import (
 
 const (
 	// Subcommand marks a re-exec of the host binary that should run the runtime.
-	Subcommand   = "qs"
-	Soname       = "libdux-qt-base.so.0"
-	NativeBinary = "qs"
+	Subcommand = "qs"
+	Soname     = "libdux-qt-base.so.0"
 )
 
 var ErrTestReexec = errors.New("a test binary cannot re-exec itself")
