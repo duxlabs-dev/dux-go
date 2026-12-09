@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -204,4 +205,61 @@ func at(values []string, i int) string {
 		return ""
 	}
 	return values[i]
+}
+
+// MET Norway's steps are on whole UTC hours. In zones off by a half or quarter hour, each
+// whole local hour must take the reading for the UTC hour it falls in, rather than falling
+// back to MET Norway's first reading. Hours before that first reading still fall back to it.
+func TestRecordedMetnoOffsetZones(t *testing.T) {
+	body := recording(t, "bern-metno.json")
+	var response metnoResponse
+	if err := json.Unmarshal(body, &response); err != nil {
+		t.Fatal(err)
+	}
+	temperatures := map[int64]float64{}
+	for _, step := range response.Properties.Timeseries {
+		at, err := time.Parse(time.RFC3339, step.Time)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if step.Data.Instant.Details.AirTemperature != nil {
+			temperatures[at.Unix()] = *step.Data.Instant.Details.AirTemperature
+		}
+	}
+	first := instant(t, response.Properties.Timeseries[0].Time)
+
+	for _, name := range []string{"Europe/Berlin", "Asia/Kolkata", "Asia/Kathmandu", "America/St_Johns", "Australia/Adelaide"} {
+		t.Run(name, func(t *testing.T) {
+			location := zone(t, name)
+			forecast, err := fromMETNorway(body, Request{Latitude: 46.948, Longitude: 7.4474}, recordedAt, location)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hourly := forecast.Hourly
+			distinct := map[float64]bool{}
+			for i, local := range hourly.Time {
+				if !strings.HasSuffix(local, ":00") {
+					t.Fatalf("hour %s is not a whole local hour", local)
+				}
+				at, err := time.ParseInLocation(localTime, local, location)
+				if err != nil {
+					t.Fatal(err)
+				}
+				distinct[value(hourly.Temperature[i]).(float64)] = true
+				if at.Before(first) {
+					continue
+				}
+				want, ok := temperatures[at.Truncate(time.Hour).Unix()]
+				if !ok {
+					t.Fatalf("%s has no step for its UTC hour", local)
+				}
+				if got := value(hourly.Temperature[i]); got != want {
+					t.Errorf("%s temperature %v, the step of its UTC hour has %v", local, got, want)
+				}
+			}
+			if len(distinct) < 30 {
+				t.Errorf("%d hours with %d distinct temperatures", len(hourly.Time), len(distinct))
+			}
+		})
+	}
 }

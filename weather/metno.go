@@ -224,6 +224,9 @@ func metnoCurrent(series []metnoStep, req Request, now time.Time) *Current {
 }
 
 // Hours run from local midnight, repeating the first step, until MET Norway turns 6-hourly.
+// Each hour takes the step of the UTC hour it falls in: MET Norway's steps are on whole UTC
+// hours, and in zones such as +05:30 the local hours never are. The labels stay on whole
+// local hours, like Open-Meteo's, so the two still fill each other hour by hour.
 // No UV index: MET Norway's assumes a clear sky, unlike Open-Meteo's.
 func metnoHourly(series []metnoStep, req Request) *Hourly {
 	steps := map[int64]*metnoStep{series[0].at.Unix(): &series[0]}
@@ -234,8 +237,8 @@ func metnoHourly(series []metnoStep, req Request) *Hourly {
 	}
 
 	hourly := &Hourly{}
-	for at := midnight(series[0].at); !at.After(last); at = at.Add(time.Hour) {
-		step, ok := steps[at.Unix()]
+	for at := midnight(series[0].at); at.Before(last.Add(time.Hour)); at = at.Add(time.Hour) {
+		step, ok := steps[at.Truncate(time.Hour).Unix()]
 		if !ok {
 			step = &series[0]
 		}
