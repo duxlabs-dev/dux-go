@@ -163,8 +163,21 @@ func gvfsEnumerate(b *builder, dir string) ([]Entry, error) {
 		return nil, Wrap(dir, errors.New("gvfs enumeration timed out"))
 	}
 
-	hidden := hiddenNames(dir)
 	entries := make([]Entry, 0, len(collector.infos))
+	names := make(map[string]bool, len(collector.infos))
+	for _, info := range collector.infos {
+		for _, attr := range info {
+			if attr.Name == "standard::name" {
+				names[variantString(attr.Value)] = true
+			}
+		}
+	}
+	// Reading a missing .hidden costs one QueryInfo round trip, which is
+	// seconds on slow servers; the listing already tells us it is absent.
+	hidden := map[string]bool{}
+	if names[".hidden"] {
+		hidden = hiddenNames(dir)
+	}
 	for _, info := range collector.infos {
 		if e, ok := b.gvfsEntry(dir, info, hidden); ok {
 			entries = append(entries, e)
@@ -262,4 +275,127 @@ func bytesTrimNul(raw []byte) []byte {
 		raw = raw[:len(raw)-1]
 	}
 	return raw
+}
+
+// gvfsStat resolves one path by enumerating its parent directory: a single
+// fast round trip instead of a FUSE getattr, which costs seconds on slow
+// servers because gvfs turns every QueryInfo into a synchronous SMB call.
+func (b *builder) gvfsStat(path string) (Entry, error) {
+	dir, name := splitPath(path)
+	if gvfsRoot() == dir {
+		return Entry{
+			Name:  name,
+			Path:  path,
+			IsDir: true,
+			Size:  -1,
+			Mime:  MimeDirectory,
+			Mode:  fs.ModeDir.String(),
+		}, nil
+	}
+	entries, err := gvfsEnumerate(b, dir)
+	if err != nil {
+		return Entry{}, Wrap(path, err)
+	}
+	for _, entry := range entries {
+		if entry.Name == name {
+			return entry, nil
+		}
+	}
+	return Entry{}, Wrap(path, os.ErrNotExist)
+}
+
+func (s *Service) gvfsCount(path string, includeHidden bool) Count {
+	entry, err := s.Stat(path)
+	if err != nil {
+		return Count{Code: string(CodeOf(err))}
+	}
+	if !entry.IsDir {
+		return Count{Code: string(CodeNotDir)}
+	}
+	if cached, ok := s.counts.get(path, entry.MtimeMs); ok {
+		return cached
+	}
+	entries, err := s.builder.readDir(path)
+	if err != nil {
+		return Count{Code: string(CodeOf(Wrap(path, err)))}
+	}
+	total := 0
+	capped := false
+	for _, e := range entries {
+		if !includeHidden && e.Hidden {
+			continue
+		}
+		if total == CountCap {
+			capped = true
+			break
+		}
+		total++
+	}
+	counted := Count{Count: total, Capped: capped}
+	s.counts.put(path, entry.MtimeMs, counted)
+	return counted
+}
+
+const gvfsStatCacheTTL = 3 * time.Second
+
+// gvfsStatCache deduplicates stat calls: the UI stats the same path from
+// several components at once, and every miss costs a directory round trip
+// serialized by gvfsd-smb.
+type gvfsStatCache struct {
+	mu      sync.Mutex
+	entries map[string]statCacheEntry
+	flights map[string]*statFlight
+}
+
+type statCacheEntry struct {
+	expires time.Time
+	entry   Entry
+}
+
+type statFlight struct {
+	wg    sync.WaitGroup
+	entry Entry
+	err   error
+}
+
+func newGvfsStatCache() *gvfsStatCache {
+	return &gvfsStatCache{entries: map[string]statCacheEntry{}, flights: map[string]*statFlight{}}
+}
+
+// get requires c.mu to be held.
+func (c *gvfsStatCache) get(path string) (Entry, bool) {
+	cached, ok := c.entries[path]
+	if !ok || time.Now().After(cached.expires) {
+		return Entry{}, false
+	}
+	return cached.entry, true
+}
+
+// do collapses concurrent calls for one path into a single enumeration.
+func (c *gvfsStatCache) do(path string, fn func() (Entry, error)) (Entry, error) {
+	c.mu.Lock()
+	if entry, ok := c.get(path); ok {
+		c.mu.Unlock()
+		return entry, nil
+	}
+	if flight, ok := c.flights[path]; ok {
+		c.mu.Unlock()
+		flight.wg.Wait()
+		return flight.entry, flight.err
+	}
+	flight := &statFlight{}
+	flight.wg.Add(1)
+	c.flights[path] = flight
+	c.mu.Unlock()
+
+	entry, err := fn()
+	c.mu.Lock()
+	flight.entry, flight.err = entry, err
+	flight.wg.Done()
+	delete(c.flights, path)
+	if err == nil {
+		c.entries[path] = statCacheEntry{expires: time.Now().Add(gvfsStatCacheTTL), entry: entry}
+	}
+	c.mu.Unlock()
+	return entry, err
 }

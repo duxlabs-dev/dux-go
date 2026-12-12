@@ -87,7 +87,12 @@ type watch struct {
 }
 
 func (s *Service) openWatch(ctx context.Context, path string, opts ListOptions) (*watch, error) {
-	notify := s.armNotifier(path)
+	// inotify never fires for remote changes on a gvfs FUSE mount and arming
+	// it costs a syscall round trip; pollOnFocus already refreshes there.
+	var notify notifier
+	if !isGvfsMountPath(path) {
+		notify = s.armNotifier(path)
+	}
 	entries, err := s.builder.readDir(path)
 	if err != nil {
 		if notify != nil {
