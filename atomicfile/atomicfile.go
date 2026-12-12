@@ -15,6 +15,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// ErrBackup marks an in-place overwrite that stopped because the copy of the original could not be made. The file is untouched.
+var ErrBackup = errors.New("atomicfile: backup copy failed")
+
 type Options struct {
 	// Mode for a file that does not exist yet; 0 means 0666 minus the umask.
 	Mode os.FileMode
@@ -186,7 +189,7 @@ func overwrite(target string, info os.FileInfo, data []byte, backupDir string) e
 	if backingUp {
 		if backup, err = copyAside(f, backupDir); err != nil {
 			f.Close()
-			return err
+			return fmt.Errorf("%w: %w", ErrBackup, err)
 		}
 	}
 	err = writeInPlace(f, data)

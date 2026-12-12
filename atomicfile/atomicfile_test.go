@@ -135,6 +135,7 @@ func TestOverwriteRestoresTheOriginalWhenTheWriteFails(t *testing.T) {
 	require.NoError(t, unix.Setrlimit(unix.RLIMIT_FSIZE, &limit))
 
 	require.ErrorIs(t, err, unix.EFBIG)
+	assert.NotErrorIs(t, err, ErrBackup)
 	assert.Equal(t, original, readFile(t, b), "a failed in-place write must leave the original bytes")
 	entries, err := os.ReadDir(backups)
 	require.NoError(t, err)
@@ -146,6 +147,23 @@ func TestOverwriteRestoresTheOriginalWhenTheWriteFails(t *testing.T) {
 	entries, err = os.ReadDir(backups)
 	require.NoError(t, err)
 	assert.Empty(t, entries, "the copy is dropped after a good write")
+}
+
+func TestOverwriteReportsABackupThatCannotBeMade(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "blocker")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o644))
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	require.NoError(t, os.WriteFile(a, []byte("old"), 0o644))
+	require.NoError(t, os.Link(a, b))
+
+	// A directory below a regular file cannot be made, by root either.
+	_, err := Save(a, []byte("new"), Options{BackupDir: filepath.Join(blocker, "swap")})
+
+	require.ErrorIs(t, err, ErrBackup)
+	require.ErrorIs(t, err, unix.ENOTDIR)
+	assert.Equal(t, "old", readFile(t, a), "a save that stopped at the backup must not touch the file")
+	assert.Equal(t, "old", readFile(t, b))
 }
 
 func TestSaveKeepsUserXattrs(t *testing.T) {
