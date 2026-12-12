@@ -21,6 +21,7 @@ type Service struct {
 	pool    *pool
 	thumbs  *Thumbs
 	counts  *countCache
+	gstats  *gvfsStatCache
 
 	newNotifier  func() (notifier, error)
 	attachOnOpen atomic.Bool
@@ -40,6 +41,7 @@ func NewService(bus Publisher, cacheHome string, resolver MimeResolver) *Service
 		pool:        newPool(min(4, runtime.NumCPU())),
 		thumbs:      thumbs,
 		counts:      newCountCache(),
+		gstats:      newGvfsStatCache(),
 		newNotifier: newFsnotifyWatcher,
 		watches:     map[string]*watch{},
 		scans:       map[string]*scan{},
@@ -123,12 +125,25 @@ func (s *Service) list(path string, opts ListOptions) (Page, error) {
 }
 
 func (s *Service) Stat(path string) (Entry, error) {
+	if isGvfsMountPath(path) {
+		entry, err := s.gstats.do(path, func() (Entry, error) {
+			return s.builder.gvfsStat(path)
+		})
+		if err != nil {
+			return Entry{}, err
+		}
+		return s.finishStat(entry), nil
+	}
 	dir, name := splitPath(path)
 	entry, err := s.builder.entry(dir, name, hiddenNames(dir)[name])
 	if err != nil {
 		return Entry{}, Wrap(path, err)
 	}
-	if needsSniff(entry.Mime) && !entry.IsDir && !entry.SymlinkBroken {
+	return s.finishStat(entry), nil
+}
+
+func (s *Service) finishStat(entry Entry) Entry {
+	if needsSniff(entry.Mime) && !entry.noSniff && !entry.IsDir && !entry.SymlinkBroken {
 		if sniffed := s.builder.mime.Sniff(entry.Path); sniffed != "" {
 			entry.Mime = sniffed
 		}
@@ -139,10 +154,13 @@ func (s *Service) Stat(path string) (Entry, error) {
 	}
 	entry.IconName = s.builder.icons.best(entry)
 	s.builder.display(&entry)
-	return entry, nil
+	return entry
 }
 
 func (s *Service) count(path string, includeHidden bool) Count {
+	if isGvfsMountPath(path) {
+		return s.gvfsCount(path, includeHidden)
+	}
 	entry, err := s.Stat(path)
 	if err != nil {
 		return Count{Code: string(CodeOf(err))}
