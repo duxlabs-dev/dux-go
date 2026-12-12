@@ -416,6 +416,9 @@ func unenriched(entries []Entry) []Entry {
 		if e.Unreadable || e.IsDir || e.SymlinkBroken {
 			continue
 		}
+		if e.noSniff && !e.Thumbnailable && !needsDesktop(e) {
+			continue
+		}
 		if !needsSniff(e.Mime) && !e.Thumbnailable && !needsDesktop(e) {
 			continue
 		}
@@ -453,7 +456,7 @@ func (w *watch) enrichChunk(chunk []Entry) {
 			return
 		}
 		updated := e
-		if needsSniff(updated.Mime) {
+		if !updated.noSniff && needsSniff(updated.Mime) {
 			if sniffed := w.svc.builder.mime.Sniff(updated.Path); sniffed != "" {
 				updated.Mime = sniffed
 			}
