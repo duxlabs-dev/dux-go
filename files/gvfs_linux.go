@@ -312,9 +312,8 @@ func (s *Service) gvfsCount(path string, includeHidden bool) Count {
 	if !entry.IsDir {
 		return Count{Code: string(CodeNotDir)}
 	}
-	if cached, ok := s.counts.get(path, entry.MtimeMs); ok {
-		return cached
-	}
+	// No count cache here: gvfs mount roots carry no mtime to key it on, and
+	// an enumerate is cheap enough to just re-run.
 	entries, err := s.builder.readDir(path)
 	if err != nil {
 		return Count{Code: string(CodeOf(Wrap(path, err)))}
@@ -331,9 +330,7 @@ func (s *Service) gvfsCount(path string, includeHidden bool) Count {
 		}
 		total++
 	}
-	counted := Count{Count: total, Capped: capped}
-	s.counts.put(path, entry.MtimeMs, counted)
-	return counted
+	return Count{Count: total, Capped: capped}
 }
 
 const gvfsStatCacheTTL = 3 * time.Second
