@@ -148,9 +148,7 @@ func gvfsEnumerate(b *builder, dir string) ([]Entry, error) {
 	if err != nil {
 		return nil, Wrap(dir, err)
 	}
-	if rel == "." {
-		rel = "/"
-	}
+	rel = filepath.Join("/", rel)
 
 	if err := conn.Object(mount.DBusID, mount.ObjectPath).Call(vfsMountName+".Enumerate", 0,
 		gvfsBytestring(rel), string(collector.path), gvfsAttributes, uint32(0), dir).Store(); err != nil {
@@ -255,6 +253,8 @@ func (b *builder) gvfsEntry(dir string, info []wireAttribute, hidden map[string]
 	} else {
 		e.Mime = b.mime.FromName(e.Name)
 	}
+	e.Untrusted = e.Mime == MimeDesktop && !e.Executable
+	e.Thumbnailable = b.supports(e.Mime)
 	e.IconName = b.icons.best(e)
 	e.nameKey = b.keys.key(e.Name)
 	return e, true
@@ -394,7 +394,13 @@ func (c *gvfsStatCache) do(path string, fn func() (Entry, error)) (Entry, error)
 	flight.wg.Done()
 	delete(c.flights, path)
 	if err == nil {
-		c.entries[path] = statCacheEntry{expires: time.Now().Add(gvfsStatCacheTTL), entry: entry}
+		now := time.Now()
+		for p, e := range c.entries {
+			if now.After(e.expires) {
+				delete(c.entries, p)
+			}
+		}
+		c.entries[path] = statCacheEntry{expires: now.Add(gvfsStatCacheTTL), entry: entry}
 	}
 	c.mu.Unlock()
 	return entry, err
