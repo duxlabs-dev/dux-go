@@ -1,6 +1,7 @@
 package qtbase
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -27,7 +28,7 @@ func Embedded(fsys fs.FS, root, app string) Locator {
 		baseDir := filepath.Join(userCache, app, "qtbase")
 		dir, err := shellfs.Extract(sub, baseDir)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("extract embedded Qt runtime: %w", err)
 		}
 		// A running older app keeps its mapped copy after the unlink.
 		shellfs.Prune(baseDir, dir)
