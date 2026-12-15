@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -24,7 +26,14 @@ const (
 	contentTimeSpan = 946684800
 )
 
+// Extract places fsys under baseDir and returns the extraction's path. It refuses a
+// baseDir that another user could have prepared, since a matching revision there
+// would be trusted and run.
 func Extract(fsys fs.FS, baseDir string) (string, error) {
+	if err := secureBaseDir(baseDir); err != nil {
+		return "", err
+	}
+
 	if key, ok := embeddedRev(fsys); ok {
 		return extractKeyed(fsys, baseDir, key)
 	}
@@ -43,18 +52,15 @@ func Extract(fsys fs.FS, baseDir string) (string, error) {
 
 func extractKeyed(fsys fs.FS, baseDir, key string) (string, error) {
 	target := filepath.Join(baseDir, key)
-	if extractedRev(target) == key {
+	reusable := func() bool { return ownedDir(target) && extractedRev(target) == key }
+	if reusable() {
 		return target, nil
 	}
-	return materialize(fsys, baseDir, target, func() bool { return extractedRev(target) == key })
+	return materialize(fsys, baseDir, target, reusable)
 }
 
 func materialize(fsys fs.FS, baseDir, target string, extractedByOther func() bool) (string, error) {
 	forceRemoveAll(target)
-
-	if err := os.MkdirAll(baseDir, 0o700); err != nil {
-		return "", err
-	}
 
 	tmp, err := os.MkdirTemp(baseDir, ".extract-")
 	if err != nil {
@@ -77,9 +83,80 @@ func materialize(fsys fs.FS, baseDir, target string, extractedByOther func() boo
 		if extractedByOther() {
 			return target, nil
 		}
+		if info, statErr := os.Lstat(target); statErr == nil {
+			if ownerErr := checkOwner(target, info, uint32(os.Geteuid())); ownerErr != nil {
+				return "", ownerErr
+			}
+		}
 		return "", err
 	}
 	return target, nil
+}
+
+func secureBaseDir(baseDir string) error {
+	if err := os.MkdirAll(baseDir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) && !errors.Is(err, syscall.ENOTDIR) {
+		return err
+	}
+	uid := uint32(os.Geteuid())
+
+	dir, err := os.OpenFile(baseDir, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
+	if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
+		return fmt.Errorf("%s is not a real directory", baseDir)
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	info, err := dir.Stat()
+	if err != nil {
+		return err
+	}
+	if err := checkOwner(baseDir, info, uid); err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		if err := dir.Chmod(0o700); err != nil {
+			return fmt.Errorf("restrict %s to its owner: %w", baseDir, err)
+		}
+	}
+
+	parent := filepath.Dir(filepath.Clean(baseDir))
+	pinfo, err := os.Stat(parent)
+	if err != nil {
+		return err
+	}
+	return checkParentDir(parent, pinfo, uid)
+}
+
+func checkOwner(path string, info fs.FileInfo, uid uint32) error {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("cannot determine the owner of %s", path)
+	}
+	if st.Uid != uid {
+		return fmt.Errorf("%s is owned by uid %d, not the current user (uid %d)", path, st.Uid, uid)
+	}
+	return nil
+}
+
+// A sticky parent (like /tmp) keeps others from renaming baseDir away.
+func checkParentDir(path string, info fs.FileInfo, uid uint32) error {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("cannot determine the owner of %s", path)
+	}
+	if st.Uid != uid && st.Uid != 0 {
+		return fmt.Errorf("%s is owned by uid %d, not the current user or root", path, st.Uid)
+	}
+	if info.Mode().Perm()&0o002 != 0 && info.Mode()&os.ModeSticky == 0 {
+		return fmt.Errorf("%s is writable by anyone and not sticky", path)
+	}
+	return nil
+}
+
+func ownedDir(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.IsDir() && checkOwner(path, info, uint32(os.Geteuid())) == nil
 }
 
 // Prune removes previously extracted revisions under baseDir, keeping
@@ -127,7 +204,7 @@ func extractedRev(dir string) string {
 }
 
 func verify(dir, hash string) bool {
-	if _, err := os.Stat(dir); err != nil {
+	if !ownedDir(dir) {
 		return false
 	}
 	got, err := hashFS(os.DirFS(dir))
