@@ -74,6 +74,9 @@ func (b *builder) readDir(dir string) ([]Entry, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, &Error{Code: CodeInvalid, Path: dir, Err: errors.New("path must be absolute")}
 	}
+	if isGvfsMountPath(dir) {
+		return gvfsEnumerate(b, dir)
+	}
 	names, err := dirNames(dir)
 	if err != nil {
 		return nil, Wrap(dir, err)

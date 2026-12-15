@@ -39,6 +39,8 @@ type Entry struct {
 	Untrusted     bool   `json:"untrusted"`
 
 	nameKey []byte
+
+	noSniff bool
 }
 
 func (b *builder) entry(dir, name string, hidden bool) (Entry, error) {

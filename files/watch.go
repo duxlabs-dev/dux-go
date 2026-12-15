@@ -87,7 +87,12 @@ type watch struct {
 }
 
 func (s *Service) openWatch(ctx context.Context, path string, opts ListOptions) (*watch, error) {
-	notify := s.armNotifier(path)
+	// inotify never fires for remote changes on a gvfs FUSE mount and arming
+	// it costs a syscall round trip; pollOnFocus already refreshes there.
+	var notify notifier
+	if !isGvfsMountPath(path) {
+		notify = s.armNotifier(path)
+	}
 	entries, err := s.builder.readDir(path)
 	if err != nil {
 		if notify != nil {
@@ -416,6 +421,9 @@ func unenriched(entries []Entry) []Entry {
 		if e.Unreadable || e.IsDir || e.SymlinkBroken {
 			continue
 		}
+		if e.noSniff && !e.Thumbnailable && !needsDesktop(e) {
+			continue
+		}
 		if !needsSniff(e.Mime) && !e.Thumbnailable && !needsDesktop(e) {
 			continue
 		}
@@ -453,7 +461,7 @@ func (w *watch) enrichChunk(chunk []Entry) {
 			return
 		}
 		updated := e
-		if needsSniff(updated.Mime) {
+		if !updated.noSniff && needsSniff(updated.Mime) {
 			if sniffed := w.svc.builder.mime.Sniff(updated.Path); sniffed != "" {
 				updated.Mime = sniffed
 			}
