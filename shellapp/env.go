@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/duxlabs-dev/dux-go/log"
-	"github.com/duxlabs-dev/dux-go/qtbase"
+	"github.com/duxlabs-dev/dux-go/qtruntime"
 )
 
 // uiWaitDelay bounds Wait after qs exits: processes qs forks (PAM
@@ -46,12 +46,12 @@ func appendQtEnv(env []string) []string {
 }
 
 func (a *App) checkUIRuntime() error {
-	_, err := qtbase.Locate(a.cfg.QtBase)
+	_, err := qtruntime.Locate(a.cfg.QtRuntime)
 	return err
 }
 
 func (a *App) buildUICommand(ctx context.Context, socketPath string) *exec.Cmd {
-	cmd := qtbase.Command(ctx, "-p", a.configPath)
+	cmd := qtruntime.Command(ctx, "-p", a.configPath)
 	cmd.WaitDelay = uiWaitDelay
 	env := append(os.Environ(),
 		a.cfg.EnvPrefix+"_SOCKET="+socketPath,
