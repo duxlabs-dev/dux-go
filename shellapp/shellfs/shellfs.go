@@ -24,6 +24,9 @@ const (
 	// content mtimes span 2000..2030, a zero stamp would disable qt's cache check
 	contentTimeBase = 946684800
 	contentTimeSpan = 946684800
+
+	// lockFile serializes extraction and pruning in baseDir across processes.
+	lockFile = ".lock"
 )
 
 // Extract places fsys under baseDir and returns the extraction's path. It refuses a
@@ -59,7 +62,37 @@ func extractKeyed(fsys fs.FS, baseDir, key string) (string, error) {
 	return materialize(fsys, baseDir, target, reusable)
 }
 
+// A filesystem without flock runs unlocked.
+func lock(baseDir string) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(baseDir, lockFile), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open extraction lock: %w", err)
+	}
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		if err != syscall.EINTR {
+			break
+		}
+	}
+	switch err {
+	case nil, syscall.ENOLCK, syscall.EOPNOTSUPP, syscall.ENOSYS:
+		return func() { f.Close() }, nil
+	}
+	f.Close()
+	return nil, fmt.Errorf("lock extraction: %w", err)
+}
+
 func materialize(fsys fs.FS, baseDir, target string, extractedByOther func() bool) (string, error) {
+	unlock, err := lock(baseDir)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+
+	// Another process may have extracted this revision while we waited.
+	if extractedByOther() {
+		return target, nil
+	}
 	forceRemoveAll(target)
 
 	tmp, err := os.MkdirTemp(baseDir, ".extract-")
@@ -161,7 +194,15 @@ func ownedDir(path string) bool {
 
 // Prune removes previously extracted revisions under baseDir, keeping
 // keep. Callers must ensure no running instance still uses the others.
+// It waits for an extraction in progress and does nothing when the lock
+// can't be taken.
 func Prune(baseDir, keep string) {
+	unlock, err := lock(baseDir)
+	if err != nil {
+		return
+	}
+	defer unlock()
+
 	entries, err := os.ReadDir(baseDir)
 	if err != nil {
 		return
