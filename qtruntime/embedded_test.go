@@ -1,4 +1,4 @@
-package qtbase
+package qtruntime
 
 import (
 	"io/fs"
@@ -31,7 +31,7 @@ func TestEmbeddedExtractsIntoTheAppCache(t *testing.T) {
 
 	lib, err := Embedded(fstest.MapFS{"lib/" + Soname: {Data: []byte("v1")}}, "lib", "app")()
 	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(cache, "app", "qtbase"), filepath.Dir(filepath.Dir(lib)))
+	assert.Equal(t, filepath.Join(cache, "app", "qtruntime"), filepath.Dir(filepath.Dir(lib)))
 	data, err := os.ReadFile(lib)
 	require.NoError(t, err)
 	assert.Equal(t, "v1", string(data))

@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/duxlabs-dev/dux-go/log"
-	"github.com/duxlabs-dev/dux-go/qtbase"
+	"github.com/duxlabs-dev/dux-go/qtruntime"
 )
 
 const stderrTailLimit = 8192
@@ -156,7 +156,7 @@ func (a *App) RunDaemon(session bool) error {
 
 func (a *App) spawnDaemonChild() error {
 	if testing.Testing() {
-		return qtbase.ErrTestReexec
+		return qtruntime.ErrTestReexec
 	}
 	args := []string{"run", "-d", "--daemon-child"}
 	if a.startHidden {
