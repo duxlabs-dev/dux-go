@@ -55,8 +55,10 @@ func (c *Client) source(provider Provider) (Source, bool) {
 	return c.resolve(provider)
 }
 
-func newHTTPClient() *http.Client {
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
+// The dialer has no timeout of its own: it would cover the name lookup too, which can
+// take 10 s on a router that drops AAAA queries. Lookup's providerTimeout bounds it.
+func newHTTPClient(resolver *net.Resolver) *http.Client {
+	dialer := &net.Dialer{Resolver: resolver}
 	return &http.Client{
 		Transport: &http.Transport{
 			Proxy:               http.ProxyFromEnvironment,

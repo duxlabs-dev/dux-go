@@ -56,7 +56,7 @@ func New(opts Options) *Client {
 		client.userAgent = defaultUserAgent
 	}
 	if client.http == nil {
-		client.http = newHTTPClient()
+		client.http = newHTTPClient(nil)
 	}
 	if client.now == nil {
 		client.now = time.Now
