@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 )
@@ -109,5 +110,38 @@ func TestLrclibBestPrefersWordSyncThenDuration(t *testing.T) {
 	req.Duration = 0
 	if best := lrclibBest(records, req); best == nil || best.Duration != 206 {
 		t.Fatalf("without a duration, best = %+v", best)
+	}
+}
+
+func TestLrclibDropsRushedWordSync(t *testing.T) {
+	const paced = "[00:13.00]<00:13.00>Let <00:13.50>me <00:14.00>down <00:14.50>slowly"
+	rushed := "[00:10.00]<00:10.00>If <00:10.05>you're <00:10.10>leaving, <00:10.15>baby\n" + paced
+	for name, test := range map[string]struct {
+		synced string
+		words  bool
+	}{"rushed": {rushed, false}, "paced": {paced, true}} {
+		t.Run(name+" fetched", func(t *testing.T) {
+			got, err := decodeLrclib(lrclibRecord{SyncedLyrics: test.synced})
+			if err != nil || got.wordSynced() != test.words {
+				t.Fatalf("got %+v, %v", got, err)
+			}
+		})
+		t.Run(name+" cached", func(t *testing.T) {
+			client := isolate(t)
+			denyNetwork(t, client)
+			parsed, err := ParseLRC([]byte(test.synced))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := Request{Artist: "Fixture", Title: "Fixture", Providers: []Provider{LRCLIB}, CacheOnly: true}
+			writeEntry(t, client, cacheKey(req), cacheEntry{Version: cacheVersion, Fetched: time.Now().Unix(), Source: LRCLIB, Lyrics: *parsed})
+			got, err := client.Lookup(context.Background(), req)
+			if err != nil || !got.Found || got.wordSynced() != test.words || got.Synced[len(got.Synced)-1].Start != 13 {
+				t.Fatalf("got %+v, %v", got, err)
+			}
+			if !test.words && slices.ContainsFunc(got.Synced, func(line Line) bool { return line.End != 0 }) {
+				t.Fatalf("rushed line ends kept: %+v", got.Synced)
+			}
+		})
 	}
 }

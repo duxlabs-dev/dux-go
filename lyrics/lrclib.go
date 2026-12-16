@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -102,7 +103,7 @@ func decodeLrclib(record lrclibRecord) (*Lyrics, error) {
 	if record.Lyricsfile != "" {
 		parsed, err := ParseLyricsfile([]byte(record.Lyricsfile))
 		if err == nil && !parsed.Empty() {
-			return record.stamp(parsed), nil
+			return record.finish(parsed), nil
 		}
 		lyricsfileErr = err
 	}
@@ -120,12 +121,45 @@ func decodeLrclib(record lrclibRecord) (*Lyrics, error) {
 	if parsed.Empty() && lyricsfileErr != nil {
 		return nil, lyricsfileErr
 	}
-	return record.stamp(parsed), nil
+	return record.finish(parsed), nil
 }
 
-func (r lrclibRecord) stamp(lyrics *Lyrics) *Lyrics {
+func (r lrclibRecord) finish(lyrics *Lyrics) *Lyrics {
 	if lyrics.DurationMS == 0 {
 		lyrics.DurationMS = Seconds(r.Duration).ms()
 	}
+	lyrics.dropRushedWords()
 	return lyrics
+}
+
+const (
+	// Curated word sync tops out near 10 words a second, on short lines.
+	maxWordRate    = 10
+	minRushedShare = 0.1
+	minJudgedWords = 4
+)
+
+// LRCLIB word stamps are crowd-submitted, and some squeeze a line into a fraction of its singing.
+// Such a record keeps its line starts and drops its words and line ends.
+func (l *Lyrics) dropRushedWords() {
+	judged, rushed := 0, 0
+	for _, line := range l.Synced {
+		words := slices.DeleteFunc(slices.Clone(line.Words), func(word Word) bool { return strings.TrimSpace(word.Text) == "" })
+		if len(words) < minJudgedWords {
+			continue
+		}
+		judged++
+		if Seconds(len(words)-1) > maxWordRate*(words[len(words)-1].Start-words[0].Start) {
+			rushed++
+		}
+	}
+	if judged == 0 || float64(rushed) < minRushedShare*float64(judged) {
+		return
+	}
+	synced := make([]Line, len(l.Synced))
+	for i, line := range l.Synced {
+		line.Words, line.End = nil, 0
+		synced[i] = line
+	}
+	l.Synced = synced
 }

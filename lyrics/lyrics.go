@@ -260,7 +260,11 @@ func fromCache(entry *cacheEntry, attribution Attribution) *Result {
 	if entry.Miss {
 		return &Result{Cached: true}
 	}
-	return &Result{Found: true, Source: entry.Source, Cached: true, Attribution: attribution.with(entry.Credit), Lyrics: entry.Lyrics}
+	lyrics := entry.Lyrics
+	if entry.Source == LRCLIB {
+		lyrics.dropRushedWords()
+	}
+	return &Result{Found: true, Source: entry.Source, Cached: true, Attribution: attribution.with(entry.Credit), Lyrics: lyrics}
 }
 
 func (c *Client) allowRequest(provider Provider) bool {
