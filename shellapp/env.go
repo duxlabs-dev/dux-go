@@ -32,6 +32,22 @@ func (a *App) appendLogEnv(env []string) []string {
 	return env
 }
 
+func qtIMModules() string {
+	if os.Getenv("QT_IM_MODULES") != "" {
+		return ""
+	}
+	if os.Getenv("WAYLAND_DISPLAY") == "" {
+		return ""
+	}
+	im := strings.TrimSpace(os.Getenv("QT_IM_MODULE"))
+	switch strings.ToLower(im) {
+	case "", "wayland", "none", "compose", "xim":
+		return ""
+	default:
+		return im + ";wayland"
+	}
+}
+
 func appendQtEnv(env []string) []string {
 	if os.Getenv("QT_QPA_PLATFORMTHEME") == "" {
 		env = append(env, "QT_QPA_PLATFORMTHEME=gtk3")
@@ -41,6 +57,9 @@ func appendQtEnv(env []string) []string {
 	}
 	if os.Getenv("QT_QPA_PLATFORM") == "" {
 		env = append(env, "QT_QPA_PLATFORM=wayland;xcb")
+	}
+	if modules := qtIMModules(); modules != "" {
+		env = append(env, "QT_IM_MODULES="+modules)
 	}
 	return env
 }

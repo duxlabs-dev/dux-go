@@ -417,3 +417,42 @@ func TestInstanceFilesFollowPIDFile(t *testing.T) {
 	assert.NoFileExists(t, a.managedFilePath())
 	assert.NoFileExists(t, a.startFilePath())
 }
+
+func TestQtIMModulesFallbackOnWayland(t *testing.T) {
+	cases := []struct {
+		name           string
+		waylandDisplay string
+		imModule       string
+		imModules      string
+		want           string
+	}{
+		{name: "fcitx on wayland", waylandDisplay: "wayland-1", imModule: "fcitx", want: "fcitx;wayland"},
+		{name: "ibus on wayland", waylandDisplay: "wayland-1", imModule: "ibus", want: "ibus;wayland"},
+		{name: "kime on wayland", waylandDisplay: "wayland-1", imModule: "kime", want: "kime;wayland"},
+		{name: "trims whitespace", waylandDisplay: "wayland-1", imModule: " fcitx ", want: "fcitx;wayland"},
+		{name: "already wayland", waylandDisplay: "wayland-1", imModule: "wayland", want: ""},
+		{name: "explicit none", waylandDisplay: "wayland-1", imModule: "none", want: ""},
+		{name: "explicit compose", waylandDisplay: "wayland-1", imModule: "compose", want: ""},
+		{name: "explicit xim", waylandDisplay: "wayland-1", imModule: "xim", want: ""},
+		{name: "unset im module", waylandDisplay: "wayland-1", imModule: "", want: ""},
+		{name: "x11 session", waylandDisplay: "", imModule: "fcitx", want: ""},
+		{name: "user QT_IM_MODULES preserved", waylandDisplay: "wayland-1", imModule: "fcitx", imModules: "wayland;fcitx", want: ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("WAYLAND_DISPLAY", tc.waylandDisplay)
+			t.Setenv("QT_IM_MODULE", tc.imModule)
+			t.Setenv("QT_IM_MODULES", tc.imModules)
+
+			assert.Equal(t, tc.want, qtIMModules())
+
+			env := appendQtEnv(nil)
+			if tc.want == "" {
+				assert.NotContains(t, strings.Join(env, "\n"), "QT_IM_MODULES=")
+				return
+			}
+			assert.Contains(t, env, "QT_IM_MODULES="+tc.want)
+		})
+	}
+}
