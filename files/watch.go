@@ -87,12 +87,8 @@ type watch struct {
 }
 
 func (s *Service) openWatch(ctx context.Context, path string, opts ListOptions) (*watch, error) {
-	// inotify never fires for remote changes on a gvfs FUSE mount and arming
-	// it costs a syscall round trip; pollOnFocus already refreshes there.
-	var notify notifier
-	if !isGvfsMountPath(path) {
-		notify = s.armNotifier(path)
-	}
+	// On a gvfs FUSE mount inotify only sees changes made through the mount; pollOnFocus covers the rest.
+	notify := s.armNotifier(path)
 	entries, err := s.builder.readDir(path)
 	if err != nil {
 		if notify != nil {
@@ -413,6 +409,23 @@ func (w *watch) resync() {
 	w.mu.Unlock()
 
 	w.enrich(pending)
+}
+
+// reread serves the caller's own page request, so it publishes no resync.
+func (w *watch) reread() error {
+	w.mu.Lock()
+	entries, err := w.svc.builder.readDir(w.path)
+	if err != nil {
+		w.mu.Unlock()
+		return err
+	}
+	sortEntries(entries, w.spec)
+	w.entries = entries
+	pending := unenriched(entries)
+	w.mu.Unlock()
+
+	w.awaitEnrich(pending)
+	return nil
 }
 
 func unenriched(entries []Entry) []Entry {

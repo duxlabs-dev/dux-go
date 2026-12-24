@@ -491,3 +491,21 @@ func TestWatchKeepsChangesBeyondThePagedWindowToItself(t *testing.T) {
 	kept, _ := w.entry("c.txt")
 	assert.Equal(t, "text/x-last", kept.Mime)
 }
+
+func TestWatchArmsNotifierOnGvfsMounts(t *testing.T) {
+	runtimeDir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	root := filepath.Join(runtimeDir, "gvfs", "smb-share:server=nas,share=data")
+	require.NoError(t, os.MkdirAll(root, 0o755))
+
+	svc := newTestService(t)
+	armed := false
+	svc.newNotifier = func() (notifier, error) {
+		armed = true
+		return newFakeNotifier(), nil
+	}
+
+	// Listing needs a live gvfs mount, so only the arming before it is checked.
+	_, _ = svc.Watch(context.Background(), root, nameSort(), false)
+	assert.True(t, armed)
+}
