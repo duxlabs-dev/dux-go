@@ -193,17 +193,34 @@ func overwrite(target string, info os.FileInfo, data []byte, backupDir string) e
 		}
 	}
 	err = writeInPlace(f, data)
+	if err != nil && backup != nil {
+		return restore(f, backup, err)
+	}
+	// Some network filesystems store the data, or report that they could not, only on close.
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
 	switch {
 	case backup == nil:
 	case err == nil:
 		dropBackup(backup)
 	default:
-		err = restore(f, backup, err)
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
+		err = restore(reopen(target, info), backup, err)
 	}
 	return err
+}
+
+// reopen returns nil, which fails every write, if target cannot be opened or was replaced by another file meanwhile.
+func reopen(target string, info os.FileInfo) *os.File {
+	f, err := os.OpenFile(target, os.O_WRONLY, 0)
+	if err != nil {
+		return nil
+	}
+	if now, err := f.Stat(); err != nil || !os.SameFile(info, now) {
+		f.Close()
+		return nil
+	}
+	return f
 }
 
 // WriteInPlace overwrites f with data and syncs it. Blocks are reserved first, so a full disk leaves the file intact.
@@ -271,9 +288,12 @@ func copyAside(f *os.File, dir string) (*os.File, error) {
 	return backup, nil
 }
 
-// restore puts the original bytes back; if that fails too, the copy stays and the error names it.
+// restore puts the original bytes back and closes f; if that fails too, the copy stays and the error names it.
 func restore(f, backup *os.File, cause error) error {
 	err := copyBack(f, backup)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
 	if err != nil {
 		backup.Close()
 		return fmt.Errorf("%w (the original is kept in %s)", cause, backup.Name())
