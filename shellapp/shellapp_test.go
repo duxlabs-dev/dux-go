@@ -456,3 +456,184 @@ func TestQtIMModulesFallbackOnWayland(t *testing.T) {
 		})
 	}
 }
+
+func TestStripEnvKey(t *testing.T) {
+	env := []string{"FOO=1", readyFDEnv + "=9", "BAR=2", readyFDEnv + "=3", readyFDEnv + "_OTHER=4"}
+	assert.Equal(t, []string{"FOO=1", "BAR=2", readyFDEnv + "_OTHER=4"}, stripEnvKey(env, readyFDEnv))
+}
+
+func TestTakeReadyPipe(t *testing.T) {
+	t.Run("unset", func(t *testing.T) {
+		t.Setenv(readyFDEnv, "")
+		assert.Nil(t, takeReadyPipe())
+	})
+
+	t.Run("invalid values", func(t *testing.T) {
+		for _, val := range []string{"abc", "0", "2"} {
+			t.Setenv(readyFDEnv, val)
+			assert.Nil(t, takeReadyPipe())
+			assert.Empty(t, os.Getenv(readyFDEnv))
+		}
+	})
+
+	t.Run("rejects regular file fd", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "not-a-pipe")
+		require.NoError(t, err)
+		defer f.Close()
+		t.Setenv(readyFDEnv, strconv.Itoa(int(f.Fd())))
+		assert.Nil(t, takeReadyPipe())
+		assert.Empty(t, os.Getenv(readyFDEnv))
+	})
+
+	t.Run("accepts pipe and sets cloexec", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		defer r.Close()
+		defer w.Close()
+		dupFD, err := syscall.Dup(int(w.Fd()))
+		require.NoError(t, err)
+		t.Setenv(readyFDEnv, strconv.Itoa(dupFD))
+		got := takeReadyPipe()
+		require.NotNil(t, got)
+		defer got.Close()
+		assert.Empty(t, os.Getenv(readyFDEnv))
+		flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, got.Fd(), syscall.F_GETFD, 0)
+		require.Zero(t, errno)
+		assert.NotZero(t, flags&syscall.FD_CLOEXEC)
+	})
+}
+
+func TestWaitReadyPipe(t *testing.T) {
+	t.Run("wakes on newline even if writer stays open", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		defer w.Close()
+		go func() {
+			time.Sleep(5 * time.Millisecond)
+			_, _ = w.WriteString("/tmp/test.sock\n")
+		}()
+		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(time.Second))
+		require.NoError(t, err)
+		assert.False(t, timedOut)
+		assert.Equal(t, "/tmp/test.sock", sock)
+	})
+
+	t.Run("EOF on child crash", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		go func() {
+			time.Sleep(5 * time.Millisecond)
+			_ = w.Close()
+		}()
+		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(time.Second))
+		require.NoError(t, err)
+		assert.False(t, timedOut)
+		assert.Empty(t, sock)
+	})
+
+	t.Run("timeout on silent pipe", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		defer w.Close()
+		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(20*time.Millisecond))
+		require.NoError(t, err)
+		assert.True(t, timedOut)
+		assert.Empty(t, sock)
+	})
+
+	t.Run("timeout discards partial bytes", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		defer w.Close()
+		_, err = w.WriteString("/tmp/partial")
+		require.NoError(t, err)
+		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(20*time.Millisecond))
+		require.NoError(t, err)
+		assert.True(t, timedOut)
+		assert.Empty(t, sock)
+	})
+
+	t.Run("expired deadline", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		defer w.Close()
+		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(-time.Second))
+		require.NoError(t, err)
+		assert.True(t, timedOut)
+		assert.Empty(t, sock)
+	})
+
+	t.Run("rejects incomplete payload without newline", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		go func() {
+			_, _ = w.WriteString("/tmp/trunc")
+			_ = w.Close()
+		}()
+		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(time.Second))
+		assert.EqualError(t, err, "incomplete ready pipe payload")
+		assert.False(t, timedOut)
+		assert.Empty(t, sock)
+	})
+
+	t.Run("accepts exact limit ending with newline", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		payload := strings.Repeat("a", readyPipeReadLimit-1) + "\n"
+		go func() {
+			_, _ = w.WriteString(payload)
+			_ = w.Close()
+		}()
+		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(time.Second))
+		require.NoError(t, err)
+		assert.False(t, timedOut)
+		assert.Equal(t, readyPipeReadLimit-1, len(sock))
+	})
+
+	t.Run("rejects exact limit without newline", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		go func() {
+			_, _ = w.Write(bytes.Repeat([]byte("a"), readyPipeReadLimit))
+			_ = w.Close()
+		}()
+		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(time.Second))
+		assert.EqualError(t, err, "ready pipe payload exceeded limit")
+		assert.False(t, timedOut)
+		assert.Empty(t, sock)
+	})
+
+	t.Run("rejects oversized payload with newline", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		go func() {
+			_, _ = w.Write(bytes.Repeat([]byte("a"), readyPipeReadLimit))
+			_, _ = w.WriteString("\n")
+			_ = w.Close()
+		}()
+		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(time.Second))
+		assert.EqualError(t, err, "ready pipe payload exceeded limit")
+		assert.False(t, timedOut)
+		assert.Empty(t, sock)
+	})
+}
+
+func TestCallOrLaunchRPCErrorNotRetried(t *testing.T) {
+	a := testApp(t)
+	calls := 0
+	srv := ipc.NewServer(ipc.Config{
+		AppName:    a.cfg.ID,
+		APIVersion: 1,
+	}, func(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
+		calls++
+		w.RespondError(req.ID, "file not found")
+	})
+	require.NoError(t, srv.Listen())
+	defer srv.Close()
+	go func() { _ = srv.Serve(context.Background()) }()
+
+	err := a.CallOrLaunch("editor.open", map[string]any{"path": "/missing.png"})
+	require.EqualError(t, err, "file not found")
+	assert.True(t, isRPCError(err))
+	assert.Equal(t, 1, calls)
+}

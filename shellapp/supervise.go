@@ -110,12 +110,57 @@ func (a *App) RunInteractive(session bool) error {
 	return a.superviseShell(cmd, false, backend, tail)
 }
 
+func stripEnvKey(env []string, key string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, prefix) {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func takeReadyPipe() *os.File {
+	raw := os.Getenv(readyFDEnv)
+	if raw == "" {
+		return nil
+	}
+	_ = os.Unsetenv(readyFDEnv)
+	fd, err := strconv.Atoi(raw)
+	if err != nil || fd < 3 {
+		return nil
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFIFO {
+		return nil
+	}
+	syscall.CloseOnExec(fd)
+	return os.NewFile(uintptr(fd), "shellapp-ready")
+}
+
+func signalReady(f *os.File, socketPath string) {
+	if f == nil {
+		return
+	}
+	if _, err := f.WriteString(socketPath + "\n"); err != nil {
+		log.Warnf("failed to signal ready pipe: %v", err)
+	}
+	_ = f.Close()
+}
+
 func (a *App) RunDaemon(session bool) error {
 	a.sessionManaged = session
 	a.printBanner()
 
 	if !slices.Contains(os.Args, "--daemon-child") {
-		return a.spawnDaemonChild()
+		_, err := a.spawnDaemonChild(false)
+		return err
+	}
+
+	readyPipe := takeReadyPipe()
+	if readyPipe != nil {
+		defer readyPipe.Close()
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -131,6 +176,8 @@ func (a *App) RunDaemon(session bool) error {
 		log.Warnf("failed to write config state: %v", err)
 	}
 	defer a.clearConfigState()
+
+	signalReady(readyPipe, backend.SocketPath())
 
 	log.Infof("%s backend ready (ipc=%s)", binaryName(), backend.SocketPath())
 
@@ -154,9 +201,9 @@ func (a *App) RunDaemon(session bool) error {
 	return a.superviseShell(cmd, true, backend, tail)
 }
 
-func (a *App) spawnDaemonChild() error {
+func (a *App) spawnDaemonChild(withReadyPipe bool) (*os.File, error) {
 	if testing.Testing() {
-		return qtruntime.ErrTestReexec
+		return nil, qtruntime.ErrTestReexec
 	}
 	args := []string{"run", "-d", "--daemon-child"}
 	if a.startHidden {
@@ -167,15 +214,35 @@ func (a *App) spawnDaemonChild() error {
 	}
 
 	cmd := exec.Command(os.Args[0], args...)
-	cmd.Env = os.Environ()
+	cmd.Env = stripEnvKey(os.Environ(), readyFDEnv)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
+	var readyR, readyW *os.File
+	if withReadyPipe {
+		var err error
+		readyR, readyW, err = os.Pipe()
+		if err != nil {
+			return nil, fmt.Errorf("create ready pipe: %w", err)
+		}
+		cmd.ExtraFiles = []*os.File{readyW}
+		cmd.Env = append(cmd.Env, readyFDEnv+"=3")
+	}
+
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("starting daemon: %w", err)
+		if readyR != nil {
+			_ = readyR.Close()
+		}
+		if readyW != nil {
+			_ = readyW.Close()
+		}
+		return nil, fmt.Errorf("starting daemon: %w", err)
+	}
+	if readyW != nil {
+		_ = readyW.Close()
 	}
 
 	log.Infof("%s daemon started (pid=%d)", binaryName(), cmd.Process.Pid)
-	return nil
+	return readyR, nil
 }
 
 func (a *App) superviseShell(cmd *exec.Cmd, silent bool, backend Backend, tail *stderrTail) error {
