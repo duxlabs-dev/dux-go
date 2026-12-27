@@ -1,23 +1,34 @@
 package shellapp
 
 import (
+	"bufio"
 	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/duxlabs-dev/dux-go/ipc"
 )
 
 const (
-	launchDeadline    = 15 * time.Second
-	launchRetryPeriod = 250 * time.Millisecond
+	launchDeadline = 15 * time.Second
+	readyFDEnv     = "DUX_SHELLAPP_READY_FD"
 )
 
-func (a *App) CallUI(method string, params map[string]any) error {
-	socketPath, err := ipc.FindRunningSocketAny(append([]string{a.cfg.ID}, a.cfg.LegacyIDs...)...)
-	if err != nil {
-		return err
-	}
+type rpcError struct {
+	msg string
+}
 
+func (e *rpcError) Error() string { return e.msg }
+
+func isRPCError(err error) bool {
+	var re *rpcError
+	return errors.As(err, &re)
+}
+
+func (a *App) callSocket(socketPath, method string, params map[string]any) error {
 	client, err := ipc.Dial(socketPath)
 	if err != nil {
 		return err
@@ -29,33 +40,62 @@ func (a *App) CallUI(method string, params map[string]any) error {
 		return err
 	}
 	if resp.Error != "" {
-		return errors.New(resp.Error)
+		return &rpcError{msg: resp.Error}
 	}
 	return nil
 }
 
-// CallOrLaunch sends method to a running instance, cold-starting the
-// daemon when none answers. With params it retries until the fresh
-// instance's socket is up, so the request survives the cold start.
-func (a *App) CallOrLaunch(method string, params map[string]any) error {
-	if err := a.CallUI(method, params); err == nil {
-		return nil
+func (a *App) CallUI(method string, params map[string]any) error {
+	socketPath, err := ipc.FindRunningSocketAny(append([]string{a.cfg.ID}, a.cfg.LegacyIDs...)...)
+	if err != nil {
+		return err
 	}
-	if err := a.RunDaemon(false); err != nil {
+	return a.callSocket(socketPath, method, params)
+}
+
+func waitReadyPipe(r *os.File, deadline time.Time) (socketPath string, timedOut bool, err error) {
+	defer r.Close()
+	if err := r.SetReadDeadline(deadline); err != nil {
+		return "", false, err
+	}
+	line, readErr := bufio.NewReader(r).ReadString('\n')
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		if errors.Is(readErr, os.ErrDeadlineExceeded) {
+			return "", true, nil
+		}
+		return "", false, readErr
+	}
+	return strings.TrimSpace(line), false, nil
+}
+
+// CallOrLaunch sends method to a running instance, cold-starting the
+// daemon when none answers. With params it waits on a ready pipe until
+// the fresh instance's socket is listening, then dials it directly.
+// Server-returned RPC errors are propagated immediately without spawning.
+func (a *App) CallOrLaunch(method string, params map[string]any) error {
+	if err := a.CallUI(method, params); err == nil || isRPCError(err) {
 		return err
 	}
 	if len(params) == 0 {
-		return nil
+		return a.RunDaemon(false)
 	}
 
-	deadline := time.Now().Add(launchDeadline)
-	for {
-		if err := a.CallUI(method, params); err == nil {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return errors.New("timed out waiting for " + binaryName() + " to start")
-		}
-		time.Sleep(launchRetryPeriod)
+	a.sessionManaged = false
+	a.printBanner()
+	readyR, err := a.spawnDaemonChild(true)
+	if err != nil {
+		return err
 	}
+
+	socketPath, timedOut, readErr := waitReadyPipe(readyR, time.Now().Add(launchDeadline))
+	if timedOut {
+		return errors.New("timed out waiting for " + binaryName() + " to start")
+	}
+	if readErr != nil {
+		return fmt.Errorf("waiting for %s to become ready: %w", binaryName(), readErr)
+	}
+	if socketPath == "" {
+		return errors.New(binaryName() + " exited before becoming ready")
+	}
+	return a.callSocket(socketPath, method, params)
 }
