@@ -457,11 +457,6 @@ func TestQtIMModulesFallbackOnWayland(t *testing.T) {
 	}
 }
 
-func TestStripEnvKey(t *testing.T) {
-	env := []string{"FOO=1", readyFDEnv + "=9", "BAR=2", readyFDEnv + "=3", readyFDEnv + "_OTHER=4"}
-	assert.Equal(t, []string{"FOO=1", "BAR=2", readyFDEnv + "_OTHER=4"}, stripEnvKey(env, readyFDEnv))
-}
-
 func TestTakeReadyPipe(t *testing.T) {
 	t.Run("unset", func(t *testing.T) {
 		t.Setenv(readyFDEnv, "")
@@ -474,15 +469,6 @@ func TestTakeReadyPipe(t *testing.T) {
 			assert.Nil(t, takeReadyPipe())
 			assert.Empty(t, os.Getenv(readyFDEnv))
 		}
-	})
-
-	t.Run("rejects regular file fd", func(t *testing.T) {
-		f, err := os.CreateTemp(t.TempDir(), "not-a-pipe")
-		require.NoError(t, err)
-		defer f.Close()
-		t.Setenv(readyFDEnv, strconv.Itoa(int(f.Fd())))
-		assert.Nil(t, takeReadyPipe())
-		assert.Empty(t, os.Getenv(readyFDEnv))
 	})
 
 	t.Run("accepts pipe and sets cloexec", func(t *testing.T) {
@@ -550,70 +536,6 @@ func TestWaitReadyPipe(t *testing.T) {
 		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(20*time.Millisecond))
 		require.NoError(t, err)
 		assert.True(t, timedOut)
-		assert.Empty(t, sock)
-	})
-
-	t.Run("expired deadline", func(t *testing.T) {
-		r, w, err := os.Pipe()
-		require.NoError(t, err)
-		defer w.Close()
-		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(-time.Second))
-		require.NoError(t, err)
-		assert.True(t, timedOut)
-		assert.Empty(t, sock)
-	})
-
-	t.Run("rejects incomplete payload without newline", func(t *testing.T) {
-		r, w, err := os.Pipe()
-		require.NoError(t, err)
-		go func() {
-			_, _ = w.WriteString("/tmp/trunc")
-			_ = w.Close()
-		}()
-		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(time.Second))
-		assert.EqualError(t, err, "incomplete ready pipe payload")
-		assert.False(t, timedOut)
-		assert.Empty(t, sock)
-	})
-
-	t.Run("accepts exact limit ending with newline", func(t *testing.T) {
-		r, w, err := os.Pipe()
-		require.NoError(t, err)
-		payload := strings.Repeat("a", readyPipeReadLimit-1) + "\n"
-		go func() {
-			_, _ = w.WriteString(payload)
-			_ = w.Close()
-		}()
-		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(time.Second))
-		require.NoError(t, err)
-		assert.False(t, timedOut)
-		assert.Equal(t, readyPipeReadLimit-1, len(sock))
-	})
-
-	t.Run("rejects exact limit without newline", func(t *testing.T) {
-		r, w, err := os.Pipe()
-		require.NoError(t, err)
-		go func() {
-			_, _ = w.Write(bytes.Repeat([]byte("a"), readyPipeReadLimit))
-			_ = w.Close()
-		}()
-		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(time.Second))
-		assert.EqualError(t, err, "ready pipe payload exceeded limit")
-		assert.False(t, timedOut)
-		assert.Empty(t, sock)
-	})
-
-	t.Run("rejects oversized payload with newline", func(t *testing.T) {
-		r, w, err := os.Pipe()
-		require.NoError(t, err)
-		go func() {
-			_, _ = w.Write(bytes.Repeat([]byte("a"), readyPipeReadLimit))
-			_, _ = w.WriteString("\n")
-			_ = w.Close()
-		}()
-		sock, timedOut, err := waitReadyPipe(r, time.Now().Add(time.Second))
-		assert.EqualError(t, err, "ready pipe payload exceeded limit")
-		assert.False(t, timedOut)
 		assert.Empty(t, sock)
 	})
 }

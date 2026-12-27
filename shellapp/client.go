@@ -13,9 +13,8 @@ import (
 )
 
 const (
-	launchDeadline     = 15 * time.Second
-	readyFDEnv         = "DUX_SHELLAPP_READY_FD"
-	readyPipeReadLimit = 4096
+	launchDeadline = 15 * time.Second
+	readyFDEnv     = "DUX_SHELLAPP_READY_FD"
 )
 
 type rpcError struct {
@@ -56,25 +55,15 @@ func (a *App) CallUI(method string, params map[string]any) error {
 
 func waitReadyPipe(r *os.File, deadline time.Time) (socketPath string, timedOut bool, err error) {
 	defer r.Close()
-	if time.Until(deadline) <= 0 {
-		return "", true, nil
-	}
 	if err := r.SetReadDeadline(deadline); err != nil {
 		return "", false, err
 	}
-	line, readErr := bufio.NewReader(io.LimitReader(r, readyPipeReadLimit)).ReadString('\n')
+	line, readErr := bufio.NewReader(r).ReadString('\n')
 	if readErr != nil && !errors.Is(readErr, io.EOF) {
 		if errors.Is(readErr, os.ErrDeadlineExceeded) {
 			return "", true, nil
 		}
 		return "", false, readErr
-	}
-	// Require a newline delimiter so truncated/oversized payloads are rejected instead of dialed.
-	if line != "" && !strings.HasSuffix(line, "\n") {
-		if len(line) >= readyPipeReadLimit {
-			return "", false, errors.New("ready pipe payload exceeded limit")
-		}
-		return "", false, errors.New("incomplete ready pipe payload")
 	}
 	return strings.TrimSpace(line), false, nil
 }
@@ -106,10 +95,6 @@ func (a *App) CallOrLaunch(method string, params map[string]any) error {
 		return fmt.Errorf("waiting for %s to become ready: %w", binaryName(), readErr)
 	}
 	if socketPath == "" {
-		// Clean EOF before signaling: handle a concurrent winner already listening, otherwise fail fast.
-		if err := a.CallUI(method, params); err == nil || isRPCError(err) {
-			return err
-		}
 		return errors.New(binaryName() + " exited before becoming ready")
 	}
 	return a.callSocket(socketPath, method, params)

@@ -110,17 +110,6 @@ func (a *App) RunInteractive(session bool) error {
 	return a.superviseShell(cmd, false, backend, tail)
 }
 
-func stripEnvKey(env []string, key string) []string {
-	prefix := key + "="
-	out := make([]string, 0, len(env))
-	for _, entry := range env {
-		if !strings.HasPrefix(entry, prefix) {
-			out = append(out, entry)
-		}
-	}
-	return out
-}
-
 func takeReadyPipe() *os.File {
 	raw := os.Getenv(readyFDEnv)
 	if raw == "" {
@@ -129,10 +118,6 @@ func takeReadyPipe() *os.File {
 	_ = os.Unsetenv(readyFDEnv)
 	fd, err := strconv.Atoi(raw)
 	if err != nil || fd < 3 {
-		return nil
-	}
-	var st syscall.Stat_t
-	if err := syscall.Fstat(fd, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFIFO {
 		return nil
 	}
 	syscall.CloseOnExec(fd)
@@ -214,7 +199,7 @@ func (a *App) spawnDaemonChild(withReadyPipe bool) (*os.File, error) {
 	}
 
 	cmd := exec.Command(os.Args[0], args...)
-	cmd.Env = stripEnvKey(os.Environ(), readyFDEnv)
+	cmd.Env = os.Environ()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
 	var readyR, readyW *os.File
