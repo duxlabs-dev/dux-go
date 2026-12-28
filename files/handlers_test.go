@@ -175,3 +175,22 @@ func TestHandleIconLadders(t *testing.T) {
 	icons = resultOf(t, call(t, svc, ipc.Request{ID: 2, Method: "files.icon", Params: map[string]any{"paths": []any{filepath.Join(root, "sub")}}}))["icons"].(map[string]any)
 	assert.Equal(t, []any{"folder", "inode-directory"}, icons[filepath.Join(root, "sub")])
 }
+
+func TestHandleListRereadsPollOnFocusWatches(t *testing.T) {
+	runtimeDir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	root := filepath.Join(runtimeDir, "doc", "share")
+	require.NoError(t, os.MkdirAll(root, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "seed.txt"), nil, 0o644))
+
+	svc := newTestService(t)
+	// A silent notifier stands in for changes made on the server.
+	svc.newNotifier = func() (notifier, error) { return newFakeNotifier(), nil }
+
+	watchID := resultOf(t, call(t, svc, ipc.Request{ID: 1, Method: "files.watch", Params: map[string]any{"path": root}}))["watchId"]
+	require.NoError(t, os.Rename(filepath.Join(root, "seed.txt"), filepath.Join(root, "renamed.txt")))
+
+	page := resultOf(t, call(t, svc, ipc.Request{ID: 2, Method: "files.list", Params: map[string]any{"watchId": watchID}}))
+	require.Len(t, page["entries"], 1)
+	assert.Equal(t, "renamed.txt", page["entries"].([]any)[0].(map[string]any)["name"])
+}

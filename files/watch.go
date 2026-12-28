@@ -24,6 +24,8 @@ const (
 	burstLimit      = 2 * DefaultPageSize
 )
 
+var errWatchClosed = &Error{Code: CodeInvalid, Err: errors.New("watch closed")}
+
 type notifier interface {
 	Add(path string) error
 	Events() <-chan fsnotify.Event
@@ -69,6 +71,9 @@ type watch struct {
 	done        chan struct{}
 	closeOnce   sync.Once
 
+	// refresh orders directory reads and is taken before mu; close, page and enrich must never wait for it.
+	refresh sync.Mutex
+
 	mu            sync.Mutex
 	stopFromCtx   func() bool
 	entries       []Entry
@@ -87,12 +92,8 @@ type watch struct {
 }
 
 func (s *Service) openWatch(ctx context.Context, path string, opts ListOptions) (*watch, error) {
-	// inotify never fires for remote changes on a gvfs FUSE mount and arming
-	// it costs a syscall round trip; pollOnFocus already refreshes there.
-	var notify notifier
-	if !isGvfsMountPath(path) {
-		notify = s.armNotifier(path)
-	}
+	// On a gvfs FUSE mount inotify only sees changes made through the mount; pollOnFocus covers the rest.
+	notify := s.armNotifier(path)
 	entries, err := s.builder.readDir(path)
 	if err != nil {
 		if notify != nil {
@@ -194,6 +195,7 @@ func (w *watch) run() {
 			if errors.Is(err, fsnotify.ErrEventOverflow) {
 				w.resync()
 				clear(pending)
+				flush.Stop()
 				armed = false
 			}
 		case <-flush.C:
@@ -213,15 +215,21 @@ func (w *watch) isSelf(event fsnotify.Event) bool {
 }
 
 func (w *watch) flush(names []string) {
-	if _, err := os.Stat(w.path); err != nil {
-		w.publishGone()
+	w.refresh.Lock()
+	defer w.refresh.Unlock()
+
+	lookup, err := w.entryLookup()
+	if err != nil {
+		w.readFailed(err)
 		return
 	}
-
-	hidden := hiddenNames(w.path)
 	fresh := make([]Entry, 0, len(names))
 
 	w.mu.Lock()
+	if w.closed() {
+		w.mu.Unlock()
+		return
+	}
 	burst := len(names) > burstLimit
 	var before []string
 	if !burst {
@@ -234,7 +242,7 @@ func (w *watch) flush(names []string) {
 	at := w.positions(touched)
 	leaving := make(map[int]bool, len(at))
 	for _, name := range names {
-		entry, err := w.svc.builder.entry(w.path, name, hidden[name])
+		entry, err := lookup(name)
 		index, known := at[name]
 		switch {
 		case errors.Is(err, fs.ErrNotExist) && known:
@@ -263,6 +271,49 @@ func (w *watch) flush(names []string) {
 	w.mu.Unlock()
 
 	w.enrich(unenriched(fresh))
+}
+
+// entryLookup resolves changed names; on gvfs one listing replaces a server round trip per name.
+func (w *watch) entryLookup() (func(name string) (Entry, error), error) {
+	if !isGvfsMountPath(w.path) {
+		if _, err := os.Stat(w.path); err != nil {
+			return nil, err
+		}
+		hidden := hiddenNames(w.path)
+		return func(name string) (Entry, error) {
+			return w.svc.builder.entry(w.path, name, hidden[name])
+		}, nil
+	}
+
+	entries, err := w.readDir()
+	if err != nil {
+		return nil, err
+	}
+	listed := make(map[string]Entry, len(entries))
+	for _, e := range entries {
+		listed[e.Name] = e
+	}
+	return func(name string) (Entry, error) {
+		e, ok := listed[name]
+		if !ok {
+			return Entry{}, fs.ErrNotExist
+		}
+		return e, nil
+	}, nil
+}
+
+// readFailed keeps a gvfs watch whose directory still exists: a slow server can time out one listing.
+func (w *watch) readFailed(err error) {
+	if isGvfsMountPath(w.path) && !w.closed() {
+		if _, statErr := os.Stat(w.path); statErr == nil {
+			w.svc.log("watch %s: %v", w.path, err)
+			return
+		}
+	}
+	if w.closed() {
+		return
+	}
+	w.publishGone()
 }
 
 func (w *watch) view() []Entry {
@@ -399,13 +450,20 @@ func carryThumbnail(old, fresh Entry) string {
 }
 
 func (w *watch) resync() {
-	entries, err := w.svc.builder.readDir(w.path)
+	w.refresh.Lock()
+	defer w.refresh.Unlock()
+
+	entries, err := w.readDir()
 	if err != nil {
-		w.publishGone()
+		w.readFailed(err)
 		return
 	}
 
 	w.mu.Lock()
+	if w.closed() {
+		w.mu.Unlock()
+		return
+	}
 	sortEntries(entries, w.spec)
 	w.entries = entries
 	pending := unenriched(entries)
@@ -413,6 +471,38 @@ func (w *watch) resync() {
 	w.mu.Unlock()
 
 	w.enrich(pending)
+}
+
+// reread serves the caller's own page request, so it publishes no resync.
+func (w *watch) reread() error {
+	w.refresh.Lock()
+	defer w.refresh.Unlock()
+
+	entries, err := w.readDir()
+	if err != nil {
+		return err
+	}
+
+	w.mu.Lock()
+	if w.closed() {
+		w.mu.Unlock()
+		return errWatchClosed
+	}
+	sortEntries(entries, w.spec)
+	w.entries = entries
+	pending := unenriched(entries)
+	w.mu.Unlock()
+
+	w.awaitEnrich(pending)
+	return nil
+}
+
+// readDir skips the read when the watch closed while its caller waited for refresh.
+func (w *watch) readDir() ([]Entry, error) {
+	if w.closed() {
+		return nil, errWatchClosed
+	}
+	return w.svc.builder.readDir(w.path)
 }
 
 func unenriched(entries []Entry) []Entry {
