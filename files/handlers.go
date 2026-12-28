@@ -95,6 +95,12 @@ func (s *Service) handleList(w *ipc.ConnWriter, req ipc.Request) {
 			respondCode(w, req.ID, CodeInvalid, "unknown watch: "+id)
 			return
 		}
+		if watcher.pollOnFocus && opts.Cursor == "" {
+			if err := watcher.reread(); err != nil {
+				respondErr(w, req.ID, err)
+				return
+			}
+		}
 		page, seq := watcher.page(opts)
 		w.Respond(req.ID, listResult{Path: watcher.path, WatchID: id, Seq: seq, Entries: page.Entries, Total: page.Total, Hidden: page.Hidden, Cursor: page.Cursor})
 		return

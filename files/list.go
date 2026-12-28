@@ -35,6 +35,8 @@ type builder struct {
 	icons    *iconIndex
 	keys     *nameKeys
 	supports func(mimeType string) bool
+
+	enumerate func(b *builder, dir string) ([]Entry, error)
 }
 
 func newBuilder(resolver MimeResolver, supports func(string) bool) *builder {
@@ -45,7 +47,7 @@ func newBuilder(resolver MimeResolver, supports func(string) bool) *builder {
 		supports = func(string) bool { return false }
 	}
 
-	b := &builder{mime: resolver, owners: newOwnerCache(), icons: &iconIndex{}, keys: newNameKeys(), supports: supports}
+	b := &builder{mime: resolver, owners: newOwnerCache(), icons: &iconIndex{}, keys: newNameKeys(), supports: supports, enumerate: gvfsEnumerate}
 	if icons, ok := resolver.(IconResolver); ok {
 		b.icons.mimeIcon = icons.MimeIcon
 	}
@@ -75,7 +77,7 @@ func (b *builder) readDir(dir string) ([]Entry, error) {
 		return nil, &Error{Code: CodeInvalid, Path: dir, Err: errors.New("path must be absolute")}
 	}
 	if isGvfsMountPath(dir) {
-		return gvfsEnumerate(b, dir)
+		return b.enumerate(b, dir)
 	}
 	names, err := dirNames(dir)
 	if err != nil {
