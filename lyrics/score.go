@@ -29,12 +29,16 @@ type candidate struct {
 	cues      []Line
 	plausible bool
 	verified  bool
+	vouched   bool
 	timed     bool
 	nearest   Seconds
 }
 
-// pick prefers lyrics whose reported length matches the track, then the ones whose
-// timing sits closest to another provider's. Provider order decides among those that agree.
+func (c *candidate) trusted() bool { return c.verified || c.vouched }
+
+// pick prefers lyrics whose reported length matches the track or whose timing agrees
+// with such lyrics, then the ones whose timing sits closest to another provider's.
+// Provider order decides among those that agree.
 func pick(req Request, responses []providerResponse) *Result {
 	candidates := make([]*candidate, 0, len(responses))
 	for i, response := range responses {
@@ -56,6 +60,7 @@ func pick(req Request, responses []providerResponse) *Result {
 	if len(candidates) == 0 {
 		return nil
 	}
+	band := max(minAgreeBand, Seconds(req.seconds())*agreeBandShare)
 	for i, a := range candidates {
 		for _, b := range candidates[i+1:] {
 			if !a.plausible || !b.plausible {
@@ -67,17 +72,20 @@ func pick(req Request, responses []providerResponse) *Result {
 			}
 			a.nearest = min(a.nearest, gap)
 			b.nearest = min(b.nearest, gap)
+			if gap < band {
+				a.vouched = a.vouched || b.verified
+				b.vouched = b.vouched || a.verified
+			}
 		}
 	}
-	band := max(minAgreeBand, Seconds(req.seconds())*agreeBandShare)
 	best := slices.MinFunc(candidates, func(a, b *candidate) int {
 		switch {
 		case a.plausible != b.plausible:
 			return boolOrder(a.plausible)
 		case a.timed != b.timed:
 			return boolOrder(a.timed)
-		case a.verified != b.verified:
-			return boolOrder(a.verified)
+		case a.trusted() != b.trusted():
+			return boolOrder(a.trusted())
 		}
 		if bandA, bandB := math.Floor(float64(a.nearest/band)), math.Floor(float64(b.nearest/band)); bandA != bandB {
 			return boolOrder(bandA < bandB)

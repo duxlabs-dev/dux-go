@@ -127,6 +127,40 @@ func TestPickRanksTimelineFitAboveSyncAndPriority(t *testing.T) {
 			want: LRCLIB,
 		},
 		{
+			name: "unknown length agreeing with a matching one leaves provider order to decide",
+			answers: map[Provider]*Lyrics{
+				BetterLyrics: timeline(0.2, true, even...),
+				LRCLIB:       withLength(timeline(0, true, even...), 120),
+			},
+			want: BetterLyrics,
+		},
+		{
+			name: "unknown length just past agreement still loses",
+			answers: map[Provider]*Lyrics{
+				BetterLyrics: timeline(0.3, true, even...),
+				LRCLIB:       withLength(timeline(0, true, even...), 120),
+			},
+			want: LRCLIB,
+		},
+		{
+			name: "agreeing with a length for another cut earns no trust",
+			answers: map[Provider]*Lyrics{
+				KuGou:        withLength(timeline(0, true, even...), 160),
+				BetterLyrics: timeline(0, true, even...),
+				LRCLIB:       withLength(timeline(3, false, even...), 120),
+			},
+			want: LRCLIB,
+		},
+		{
+			name: "trust does not pass on through another unknown length",
+			answers: map[Provider]*Lyrics{
+				KuGou:        timeline(0.4, true, even...),
+				BetterLyrics: timeline(0.2, true, even...),
+				LRCLIB:       withLength(timeline(0, false, even...), 120),
+			},
+			want: BetterLyrics,
+		},
+		{
 			name:    "late word sync loses to two close line syncs",
 			seconds: 451,
 			answers: map[Provider]*Lyrics{
