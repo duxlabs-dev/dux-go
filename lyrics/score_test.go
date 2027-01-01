@@ -171,10 +171,28 @@ func TestPickRanksTimelineFitAboveSyncAndPriority(t *testing.T) {
 			want: LRCLIB,
 		},
 		{
-			name: "provider order decides among agreeing timelines",
+			name: "word sync decides among agreeing timelines",
 			answers: map[Provider]*Lyrics{
 				LRCLIB:       timeline(0, false, even...),
 				YouTubeMusic: timeline(0.1, true, even...),
+			},
+			want: YouTubeMusic,
+		},
+		{
+			name: "provider order decides among agreeing timelines with the same sync",
+			answers: map[Provider]*Lyrics{
+				LRCLIB:       timeline(0, true, even...),
+				YouTubeMusic: timeline(0.1, true, even...),
+			},
+			want: LRCLIB,
+		},
+		{
+			name:    "word sync beats an earlier line sync when both lengths match",
+			seconds: 125,
+			answers: map[Provider]*Lyrics{
+				BetterLyrics: withLength(timeline(0, false, even...), 123.33),
+				LRCLIB:       withLength(timeline(0.11, true, even...), 125),
+				YouTubeMusic: withLength(timeline(0.38, false, even...), 126),
 			},
 			want: LRCLIB,
 		},

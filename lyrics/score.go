@@ -17,7 +17,7 @@ const (
 const (
 	minAgreeLines = 3
 	lengthShare   = 0.01
-	// Gaps within one band count as agreement, so provider order decides between them.
+	// Gaps within one band count as agreement, so word sync and provider order decide between them.
 	agreeBandShare = 0.001
 	// Bounds the LCS table, which is quadratic in line count, against oversized provider responses.
 	maxAlignCells = 250_000
@@ -38,7 +38,7 @@ func (c *candidate) trusted() bool { return c.verified || c.vouched }
 
 // pick prefers lyrics whose reported length matches the track or whose timing agrees
 // with such lyrics, then the ones whose timing sits closest to another provider's.
-// Provider order decides among those that agree.
+// Among those that agree, word sync wins, then provider order.
 func pick(req Request, responses []providerResponse) *Result {
 	candidates := make([]*candidate, 0, len(responses))
 	for i, response := range responses {
@@ -89,6 +89,9 @@ func pick(req Request, responses []providerResponse) *Result {
 		}
 		if bandA, bandB := math.Floor(float64(a.nearest/band)), math.Floor(float64(b.nearest/band)); bandA != bandB {
 			return boolOrder(bandA < bandB)
+		}
+		if wordsA, wordsB := a.result.wordSynced(), b.result.wordSynced(); wordsA != wordsB {
+			return boolOrder(wordsA)
 		}
 		return a.priority - b.priority
 	})
